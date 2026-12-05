@@ -1,10 +1,12 @@
 // The Map of the Vedas: zoomable chalk map with tap cards, Read / Chants / Videos tabs. No libraries.
 (function () {
-  const D = window.VMAP, L = document.body.dataset.lang, T = window.T, cards = D[L];
+  const D = window.VMAP, L = document.body.dataset.lang, T = window.T, boards = D[L].boards;
+  const cards = [].concat(...boards.map(b => b.cards.map(c => Object.assign(c, { home: b.id }))));
   const byId = Object.fromEntries(cards.map(c => [c.id, c]));
+  const boardById = Object.fromEntries(boards.map(b => [b.id, b]));
   const $ = s => document.querySelector(s);
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const LW = 3840, LH = LW * D.map_h / D.map_w;           // logical stage size in CSS px
+  const LW = 3840; let LH = 2160, cur = null;             // logical stage size in CSS px
 
   // ---------- tabs
   function showTab(k) {
@@ -16,7 +18,6 @@
 
   // ---------- map: pan and zoom
   const vp = $("#viewport"), stage = $("#stage"), img = $("#board");
-  stage.style.width = LW + "px"; stage.style.height = LH + "px";
   let s = 1, x = 0, y = 0, fitted = false;
   const minS = () => Math.min(vp.clientWidth / LW, vp.clientHeight / LH);
   function apply() {
@@ -24,7 +25,8 @@
     s = Math.max(m * 0.9, Math.min(s, 2.2));
     const w = LW * s, h = LH * s;
     x = w < vp.clientWidth ? (vp.clientWidth - w) / 2 : Math.min(0, Math.max(vp.clientWidth - w, x));
-    y = h < vp.clientHeight ? (vp.clientHeight - h) / 2 : Math.min(0, Math.max(vp.clientHeight - h, y));
+    const pad = $("#sheet") && !$("#sheet").hidden ? vp.clientHeight * 0.6 : 0;   // room to lift a box above the open card
+    y = h + pad < vp.clientHeight ? (vp.clientHeight - h) / 2 : Math.min(0, Math.max(vp.clientHeight - h - pad, y));
     stage.style.transform = `translate(${x}px,${y}px) scale(${s})`;
     if (s > minS() * 1.6 && img.dataset.full) { const f = img.dataset.full; img.dataset.full = ""; const n = new Image(); n.onload = () => img.src = f; n.src = f; }
   }
@@ -69,15 +71,27 @@
   $("#zfit").onclick = fit;
   window.addEventListener("resize", apply);
 
-  // ---------- tap areas
-  const spots = $("#spots");
-  cards.forEach(c => c.rects.forEach(r => {
-    const a = document.createElement("button");
-    a.className = "spot"; a.dataset.id = c.id; a.title = c.title;
-    Object.assign(a.style, { left: r[0] + "%", top: r[1] + "%", width: r[2] + "%", height: r[3] + "%" });
-    a.addEventListener("click", ev => { if (moved > 12) return; ev.stopPropagation(); open(c.id, false); });
-    spots.appendChild(a);
-  }));
+  // ---------- boards and tap areas
+  const spots = $("#spots"), chips = $("#boards");
+  function setBoard(id) {
+    if (cur && cur.id === id) return;
+    cur = boardById[id];
+    LH = LW * cur.h / cur.w;
+    stage.style.width = LW + "px"; stage.style.height = LH + "px";
+    img.src = `../assets/${cur.img}-small.webp`; img.dataset.full = `../assets/${cur.img}.webp`;
+    spots.innerHTML = "";
+    cur.cards.forEach(c => c.rects.forEach(r => {
+      const a = document.createElement("button");
+      a.className = "spot"; a.dataset.id = c.id; a.title = c.title;
+      Object.assign(a.style, { left: r[0] + "%", top: r[1] + "%", width: r[2] + "%", height: r[3] + "%" });
+      a.addEventListener("click", ev => { if (moved > 12) return; ev.stopPropagation(); open(c.id, false); });
+      spots.appendChild(a);
+    }));
+    chips.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.board === id));
+    fitted = false; fitIfNew();
+  }
+  chips.innerHTML = boards.map(b => `<button data-board="${b.id}">${esc(b.title)}</button>`).join("");
+  chips.onclick = e => { const b = e.target.closest("button"); if (b) { $("#sheet").hidden = true; setBoard(b.dataset.board); } };
 
   // ---------- the card sheet
   const yt = c => `https://www.youtube.com/watch?v=${c.video}&t=${c.t}s`;
@@ -87,24 +101,30 @@
     return `<h2>${esc(c.title)}</h2>${pageImg}<p>${esc(c.body)}</p>
       <p class="acts"><a class="watch" href="${yt(c)}" target="_blank" rel="noopener">${esc(T.watch)}</a>
       <a class="wa small" href="https://wa.me/?text=${encodeURIComponent(c.title + " · " + T.sharetxt + " " + location.origin + location.pathname + "#" + c.id)}" target="_blank" rel="noopener">WhatsApp</a>
-      ${full && c.rects.length ? `<button class="onmap" data-id="${c.id}">🗺</button>` : ""}</p>
+      ${full && c.rects.length ? `<button class="onmap" data-id="${c.id}">🗺</button>` : ""}
+      ${c.board ? `<button class="goboard" data-board="${c.board}">→ ${esc(boardById[c.board].title)}</button>` : ""}</p>
       <p class="src"><b>${esc(T.src)}:</b> ${src}</p>`;
   }
   const sheet = $("#sheet");
   function open(id, zoom) {
     const c = byId[id]; if (!c) return;
-    showTab("map");
+    showTab("map"); setBoard(c.home);
     document.querySelectorAll(".spot").forEach(b => b.classList.toggle("lit", b.dataset.id === id));
-    if (zoom) { fitIfNew(); focus(c.rects.slice(0, 1)); }   // the card's main box, with its neighbours around it
     $("#sheet-body").innerHTML = cardHTML(c, false);
     sheet.hidden = false;
+    if (zoom) { fitIfNew(); focus(c.rects.slice(0, 1)); }   // the card's main box, with its neighbours around it
     history.replaceState(null, "", "#" + id);
   }
+  sheet.addEventListener("click", e => { const b = e.target.closest(".goboard"); if (b) { sheet.hidden = true; setBoard(b.dataset.board); } });
   sheet.querySelector(".close").onclick = () => { sheet.hidden = true; document.querySelectorAll(".spot.lit").forEach(b => b.classList.remove("lit")); };
 
   // ---------- Read tab
-  $("#read").innerHTML = cards.map(c => `<article id="r-${c.id}">${cardHTML(c, true)}</article>`).join("");
-  $("#read").addEventListener("click", e => { const b = e.target.closest(".onmap"); if (b) open(b.dataset.id, true); });
+  $("#read").innerHTML = boards.map(b => `<h2 class="bhead">${esc(b.title)}</h2>` +
+    b.cards.map(c => `<article id="r-${c.id}">${cardHTML(c, true)}</article>`).join("")).join("");
+  $("#read").addEventListener("click", e => {
+    const b = e.target.closest(".onmap"); if (b) open(b.dataset.id, true);
+    const g = e.target.closest(".goboard"); if (g) { showTab("map"); setBoard(g.dataset.board); }
+  });
 
   // ---------- Chants tab
   const ul = $("#chants");
@@ -126,8 +146,9 @@
   // ---------- start (and links like #upanishad, #chants)
   function route() {
     const h = location.hash.slice(1);
-    if (["read", "chants", "videos"].includes(h)) showTab(h);
-    else { showTab("map"); requestAnimationFrame(() => { fitIfNew(); if (byId[h]) open(h, true); }); }
+    if (["read", "chants", "videos"].includes(h)) { setBoard("main"); showTab(h); }
+    else if (boardById[h]) { showTab("map"); setBoard(h); }
+    else { showTab("map"); setBoard(byId[h] ? byId[h].home : "main"); requestAnimationFrame(() => { fitIfNew(); if (byId[h]) open(h, true); }); }
   }
   window.addEventListener("hashchange", route); route();
   img.addEventListener("load", () => { if (!fitted) fitIfNew(); });
